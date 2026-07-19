@@ -1,7 +1,7 @@
 """End-to-end tests for the FastAPI app.
 
 The Services dataclass is injected with fakes so tests don't need
-mlx-lm, ChromaDB, mlx-embeddings, or a live inference server running.
+ChromaDB or a live OpenAI connection.
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ def test_health_all_systems_ok_returns_status_ok():
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["ollama"] is True
+    assert body["llm"] is True
     assert body["chromadb"] is True
     assert body["bm25"] is True
     assert body["chunks"] >= 2
@@ -205,7 +205,7 @@ def test_health_broken_llm_returns_degraded():
 
     body = resp.json()
     assert body["status"] == "degraded"
-    assert body["ollama"] is False
+    assert body["llm"] is False
 
 
 def test_health_no_chunks_returns_degraded():

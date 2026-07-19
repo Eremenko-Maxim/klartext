@@ -77,11 +77,11 @@ def test_chat_stream_passes_all_messages():
 
 def test_chat_stream_uses_model_from_config():
     fake = _FakeCompletions(stream_chunks=["x"])
-    llm = _build(fake, model="mlx-community/gemma-4-e4b-it-OptiQ-4bit")
+    llm = _build(fake, model="gpt-4o-mini")
 
     list(llm.chat_stream([Message(role="user", content="q")]))
 
-    assert fake.calls[0]["model"] == "mlx-community/gemma-4-e4b-it-OptiQ-4bit"
+    assert fake.calls[0]["model"] == "gpt-4o-mini"
 
 
 def test_chat_stream_forwards_num_ctx_as_max_tokens():

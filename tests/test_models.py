@@ -71,11 +71,11 @@ def test_citation_item_round_trip():
 
 
 def test_health_response_with_all_systems_ok():
-    h = HealthResponse(status="ok", ollama=True, chromadb=True, bm25=True, chunks=42)
+    h = HealthResponse(status="ok", llm=True, chromadb=True, bm25=True, chunks=42)
     assert h.status == "ok"
     assert h.chunks == 42
 
 
 def test_health_response_rejects_invalid_status():
     with pytest.raises(ValidationError):
-        HealthResponse(status="weird", ollama=True, chromadb=True, bm25=True, chunks=0)
+        HealthResponse(status="weird", llm=True, chromadb=True, bm25=True, chunks=0)

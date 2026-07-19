@@ -13,17 +13,18 @@ from backend.config import Settings
 
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch):
     for var in [
-        "LLM_BACKEND",
-        "OMLX_BASE_URL",
-        "OMLX_MODEL",
-        "MLX_MAX_TOKENS",
-        "OLLAMA_HOST",
-        "OLLAMA_MODEL_MAIN",
-        "OLLAMA_MODEL_HELPER",
-        "EMBEDDING_MODEL_MLX",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL_MAIN",
+        "OPENAI_MODEL_HELPER",
+        "OPENAI_MODEL_RERANK",
+        "OPENAI_MAX_TOKENS",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSIONS",
         "CHROMADB_PATH",
         "RETRIEVAL_TOP_K_DENSE",
         "RETRIEVAL_TOP_K_SPARSE",
+        "RERANK_CANDIDATE_POOL",
         "RERANK_TOP_K",
         "RERANK_SCORE_THRESHOLD",
         "QUERY_EXPANSION_ENABLED",
@@ -35,17 +36,18 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch):
 
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert s.llm_backend == "mlx"
-    assert s.omlx_base_url == "http://localhost:8000/v1"
-    assert s.omlx_model == "mlx-community/gemma-4-e4b-it-OptiQ-4bit"
-    assert s.mlx_max_tokens == 1024
-    assert s.ollama_host == "http://localhost:11434"
-    assert s.ollama_model_main == "qwen3:14b"
-    assert s.ollama_model_helper == "qwen3:4b"
-    assert s.embedding_model_mlx == "mlx-community/bge-m3-mlx-8bit"
+    assert s.openai_api_key == ""
+    assert s.openai_base_url is None
+    assert s.openai_model_main == "gpt-4o-mini"
+    assert s.openai_model_helper == "gpt-4o-mini"
+    assert s.openai_model_rerank == "gpt-4o-mini"
+    assert s.openai_max_tokens == 1024
+    assert s.embedding_model == "text-embedding-3-small"
+    assert s.embedding_dimensions is None
     assert str(s.chromadb_path) == "chromadb"
     assert s.retrieval_top_k_dense == 30
     assert s.retrieval_top_k_sparse == 30
+    assert s.rerank_candidate_pool == 12
     assert s.rerank_top_k == 5
     assert s.rerank_score_threshold == pytest.approx(0.3)
     assert s.query_expansion_enabled is True
@@ -55,22 +57,24 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_settings_reads_environment_variables(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("LLM_BACKEND", "ollama")
-    monkeypatch.setenv("OMLX_BASE_URL", "http://localhost:9000/v1")
-    monkeypatch.setenv("OMLX_MODEL", "mlx-community/Qwen3.5-4B-MLX-4bit")
-    monkeypatch.setenv("MLX_MAX_TOKENS", "2048")
-    monkeypatch.setenv("OLLAMA_MODEL_MAIN", "qwen3:27b")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
+    monkeypatch.setenv("OPENAI_MODEL_MAIN", "gpt-4o")
+    monkeypatch.setenv("OPENAI_MAX_TOKENS", "2048")
+    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-large")
+    monkeypatch.setenv("RERANK_CANDIDATE_POOL", "8")
     monkeypatch.setenv("RERANK_SCORE_THRESHOLD", "0.45")
     monkeypatch.setenv("QUERY_EXPANSION_ENABLED", "false")
     monkeypatch.setenv("CORS_ORIGIN", "http://example.com")
 
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert s.llm_backend == "ollama"
-    assert s.omlx_base_url == "http://localhost:9000/v1"
-    assert s.omlx_model == "mlx-community/Qwen3.5-4B-MLX-4bit"
-    assert s.mlx_max_tokens == 2048
-    assert s.ollama_model_main == "qwen3:27b"
+    assert s.openai_api_key == "sk-test"
+    assert s.openai_base_url == "https://proxy.example.com/v1"
+    assert s.openai_model_main == "gpt-4o"
+    assert s.openai_max_tokens == 2048
+    assert s.embedding_model == "text-embedding-3-large"
+    assert s.rerank_candidate_pool == 8
     assert s.rerank_score_threshold == pytest.approx(0.45)
     assert s.query_expansion_enabled is False
     assert s.cors_origin == "http://example.com"
