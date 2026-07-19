@@ -8,7 +8,6 @@ avoid surprises (e.g. CORS, log level).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,22 +15,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # LLM backend: "mlx" → mlx-lm server at omlx_base_url
-    #              "ollama" → Ollama OpenAI-compatible API at ollama_host/v1
-    llm_backend: Literal["mlx", "ollama"] = "mlx"
+    # OpenAI — api key kommt aus .env, NICHT hier hartkodiert (leerer Default).
+    openai_api_key: str = ""
+    openai_base_url: str | None = None  # None → api.openai.com; setzen für Azure/Proxy
+    openai_model_main: str = "gpt-4o-mini"
+    openai_model_helper: str = "gpt-4o-mini"
+    openai_model_rerank: str = "gpt-4o-mini"  # muss logprobs unterstützen
+    openai_max_tokens: int = 1024
 
-    # MLX inference server (mlx-lm --server)
-    omlx_base_url: str = "http://localhost:8000/v1"
-    omlx_model: str = "mlx-community/gemma-4-e4b-it-OptiQ-4bit"
-    mlx_max_tokens: int = 1024
-
-    # Ollama escape hatch (legacy goldset comparisons only)
-    ollama_host: str = "http://localhost:11434"
-    ollama_model_main: str = "qwen3:14b"
-    ollama_model_helper: str = "qwen3:4b"
-
-    # Embeddings (mlx-embeddings on Apple Silicon)
-    embedding_model_mlx: str = "mlx-community/bge-m3-mlx-8bit"
+    # Embeddings (OpenAI)
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimensions: int | None = None  # optional: dims pinnen (z.B. 1024)
 
     # Storage
     chromadb_path: Path = Path("chromadb")
@@ -39,6 +33,7 @@ class Settings(BaseSettings):
     # Retrieval + reranking
     retrieval_top_k_dense: int = 30
     retrieval_top_k_sparse: int = 30
+    rerank_candidate_pool: int = 12  # wie viele Hits der Reranker per API scort
     rerank_top_k: int = 5
     rerank_score_threshold: float = 0.3
 
