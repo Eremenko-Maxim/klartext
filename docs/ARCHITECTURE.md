@@ -1,7 +1,8 @@
 # Architektur
 
 Klartext ist eine **Retrieval-Augmented-Generation-Pipeline** für deutsche
-Wahlprogramme. Alles läuft lokal auf Apple Silicon, Antworten tragen ihre
+Wahlprogramme. LLM und Embeddings laufen über die OpenAI-API; Retrieval,
+Vektor-DB und BM25-Index bleiben lokal. Antworten tragen ihre
 Quellenangaben mit, jede Aussage wird gegen die retrieved Chunks
 verifiziert.
 
@@ -19,7 +20,7 @@ INGESTION         │                                                         �
                   │                                          cache)         │
                   │                              │                          │
                   │                              ▼                          │
-                  │                          Embedder (BGE-M3)              │
+                  │                    Embedder (OpenAI-API)                │
                   │                              │                          │
                   │                              ▼                          │
                   │           ┌──────────────────┴───────────────────┐      │
@@ -35,7 +36,7 @@ RUNTIME           │  User-Query                                             �
                   │  Query Expansion (optional, off by default)             │
                   │     │                                                   │
                   │     ▼                                                   │
-                  │  Hybrid Retrieval:  Dense (BGE-M3 + Chroma)  ◄──┐       │
+                  │  Hybrid Retrieval:  Dense (OpenAI-Embed + Chroma) ◄──┐  │
                   │                     Sparse (BM25)              │       │
                   │     │                                          │       │
                   │     ▼                                          │       │
@@ -47,7 +48,7 @@ RUNTIME           │  User-Query                                             �
                   │                  Whitelist + Few-Shot                  │
                   │     │                                                  │
                   │     ▼                                                  │
-                  │  OpenAILLM-Streaming (Qwen3.5-2B via mlx-lm Server)    │
+                  │  OpenAILLM-Streaming (gpt-4o-mini via OpenAI-API)      │
                   │     │                                                  │
                   │     ▼                                                  │
                   │  Citation Verifier (post-hoc Regex-Check)              │
@@ -70,7 +71,7 @@ RUNTIME           │  User-Query                                             �
 | **Retriever** | `backend/retriever.py` | Hybrid Retrieval (dense + sparse + RRF), party-Filter, Query-Expansion |
 | **Reranker** | `backend/reranker.py` | Log-Prob Reranker (Ja/Nein via LLM), Threshold-Cutoff, leeres-Ergebnis-Signal |
 | **Prompt-Builder** | `backend/prompt_builder.py` | Neutral + Persona, Citation-Whitelist + Few-Shot |
-| **LLM** | `backend/llm.py` | `OpenAILLM` (mlx-lm Default + Ollama Escape-Hatch), Streaming-Chat |
+| **LLM** | `backend/llm.py` | `OpenAILLM` (OpenAI Chat Completions), Streaming-Chat |
 | **Citation-Verifier** | `backend/citation_verifier.py` | Regex-Extraction + Verify gegen retrieved Hits |
 | **Config** | `backend/config.py` | Pydantic-Settings, alle Knobs aus `.env` |
 | **API** | `backend/main.py` | FastAPI-App, SSE-`/chat`, Health-Probe, Threadpool-Wrap |
@@ -87,14 +88,17 @@ Ingestion-CLI: `scripts/ingest.py`. Eval-CLI: `scripts/eval.py` (Session G, noch
    Jeder synchrone Modell-Call wird via `starlette.concurrency.
    run_in_threadpool` ausgelagert, damit der Event-Loop frei bleibt
    und `/health` während Inferenz antwortbereit ist.
-3. **Query Expansion** ist standardmäßig aus (`QUERY_EXPANSION_
-   ENABLED=false`). Wenn an: Helper-LLM generiert 2 Alt-Formulierungen.
-4. **Retrieval**: für jede Query embed BGE-M3, query ChromaDB
+3. **Query Expansion** ist standardmäßig an (`QUERY_EXPANSION_
+   ENABLED=true`). Wenn an: Helper-LLM generiert 2 Alt-Formulierungen.
+4. **Retrieval**: für jede Query embed via OpenAI-API, query ChromaDB
    (`top_k=30`) + BM25 (`top_k=30`), Filter auf `party_filter`.
-5. **RRF-Fusion** poolt alle Listen, Score `1/(60+rank)`, top 30.
+5. **RRF-Fusion** poolt alle Listen, Score `1/(60+rank)`, top 30. Der
+   Kandidaten-Pool fürs Reranking wird danach auf
+   `RERANK_CANDIDATE_POOL` (default 12) gekappt — jeder Hit kostet
+   einen API-Call.
 6. **Reranker** scort `(query, chunk)`-Paare per Log-Prob-Ja/Nein-Frage
-   an denselben mlx-lm-Server und filtert nach Threshold
-   (`RERANK_SCORE_THRESHOLD=0.2`). Top `RERANK_TOP_K` Hits.
+   gegen dieselbe OpenAI-API und filtert nach Threshold
+   (`RERANK_SCORE_THRESHOLD=0.3`). Top `RERANK_TOP_K` Hits.
 7. **`sources`-Event** wird sofort gesendet (Frontend kann die
    Sources-Panel füllen während das Modell noch lädt).
 8. Wenn keine Hits über Threshold: leeres `citations`-Event + `done`
@@ -104,10 +108,8 @@ Ingestion-CLI: `scripts/ingest.py`. Eval-CLI: `scripts/eval.py` (Session G, noch
    - **Citation Whitelist** (nur retrieved Pages erlaubt — verhindert
      Page-Leak aus Few-Shot-Beispielen)
    - Retrieved Chunks mit `[PARTEI – Seite X]` Vorspann
-10. **Streaming via OpenAILLM** (OpenAI SDK gegen mlx-lm Server).
-    `extra_body={"chat_template_kwargs": {"enable_thinking": False}}`
-    deaktiviert Thinking-Modus — sonst denkt Qwen3/Gemma ~30–150 s
-    vor dem ersten Token.
+10. **Streaming via OpenAILLM** (OpenAI SDK gegen `api.openai.com`
+    bzw. `OPENAI_BASE_URL`).
 11. Jedes Token → `token`-Event über SSE.
 12. **Citation Verifier** parsed nach `done`: Regex
     `[(PARTEI) – Seite (N)]` aus der Antwort, prüft gegen
@@ -120,16 +122,16 @@ Ingestion-CLI: `scripts/ingest.py`. Eval-CLI: `scripts/eval.py` (Session G, noch
 
 ## Eigenschaften
 
-- **Local-first**: keine API-Keys, keine externen Calls (außer
-  HuggingFace-Modell-Downloads beim ersten Start).
+- **Retrieval-lokal, Inferenz-cloud**: ChromaDB, BM25-Index und alle
+  Wahlprogramm-Daten bleiben auf der Maschine; LLM- und
+  Embedding-Calls gehen an die OpenAI-API (`OPENAI_API_KEY`
+  erforderlich).
 - **Streaming-first**: SSE liefert Sources sofort, Tokens während sie
   generiert werden, Citations ans Ende.
 - **Faithfulness by Design**: Citation-Whitelist im Prompt + Post-hoc
   Verifier — Halluzinationen werden im UI als unverifiziert markiert.
-- **Backend-agnostic**: `LLM_BACKEND=mlx|ollama` Schalter. Default
-  MLX-Pfad nutzt Ollama-MLX-Runner (`gemma4:e4b-mlx`,
-  `qwen3.5:2b-mlx`, …); Ollama-Escape-Hatch (`qwen3:14b`) bleibt für
-  A/B-Vergleiche.
+- **Endpoint-konfigurierbar**: `OPENAI_BASE_URL` erlaubt Azure/Proxy/
+  einen anderen OpenAI-kompatiblen Endpunkt, ohne Code-Änderung.
 
 Siehe [`PIPELINE.md`](PIPELINE.md) für jede Stufe im Detail und
 [`DESIGN-DECISIONS.md`](DESIGN-DECISIONS.md) für die Trade-Offs hinter

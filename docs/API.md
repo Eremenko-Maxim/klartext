@@ -14,7 +14,7 @@ Sofortige Health-Probe für Frontend + Watchdogs.
 ```json
 {
   "status": "ok",
-  "ollama": true,
+  "llm": true,
   "chromadb": true,
   "bm25": true,
   "chunks": 62
@@ -23,7 +23,8 @@ Sofortige Health-Probe für Frontend + Watchdogs.
 
 Felder:
 - `status`: `"ok"` wenn alle drei Probes passen, sonst `"degraded"`.
-- `ollama` / `chromadb` / `bm25`: Bool je Probe.
+- `llm` / `chromadb` / `bm25`: Bool je Probe. `llm` prüft die
+  OpenAI-API via `client.models.list()`.
 - `chunks`: aktuelle Chunk-Anzahl in der Collection `klartext_manifestos`.
 
 Antwortet **sub-100 ms** auch während einer laufenden `/chat`-Inferenz
@@ -106,9 +107,9 @@ gesendet — User sieht sofort welche Quellen verwendet werden.
 {"text": "Bild"}
 ```
 
-Ein Event pro Token (Ollama-Pacing, typisch ~27 t/s mit qwen3.5:2b-mlx).
-Frontend appended an `state.tokens[]` und rendert mit blinkendem
-`.caret`-Cursor.
+Ein Event pro Token (OpenAI-Streaming-Pacing, abhängig vom Modell und
+der API-Latenz). Frontend appended an `state.tokens[]` und rendert mit
+blinkendem `.caret`-Cursor.
 
 #### `citations` — Verifikations-Ergebnis
 

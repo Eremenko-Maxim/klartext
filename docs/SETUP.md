@@ -1,18 +1,18 @@
 # Setup
 
-Schritt-für-Schritt-Installation auf einem Apple-Silicon-Mac.
-Vom Klon bis zur ersten Antwort im Browser.
+Schritt-für-Schritt-Installation. Vom Klon bis zur ersten Antwort im
+Browser.
 
 ---
 
 ## Voraussetzungen
 
-- **macOS auf Apple Silicon** (M1/M2/M3/M4) — MLX läuft nur dort.
-- **16 GB RAM** als Untergrenze. Bei 8 GB Modell-Wechsel zu kleineren
-  Quants nötig.
-- **~5 GB freier Disk** für Modelle (BGE-M3 MLX ~1.2 GB,
-  Qwen3.5-2B-4bit ~2 GB, ChromaDB-Index pro Manifesto ~50 MB).
-- **`brew`** für die Tooling-Installation.
+- **Ein OpenAI-API-Key** (`OPENAI_API_KEY`) — LLM und Embeddings laufen
+  über die OpenAI-API.
+- **`brew`** für die Tooling-Installation. Läuft plattformunabhängig
+  (macOS/Linux); kein Apple-Silicon-Zwang mehr, da kein lokales
+  Modell-Inferencing mehr stattfindet.
+- **ChromaDB-Index** pro Manifesto ~50 MB Disk.
 
 ---
 
@@ -22,8 +22,7 @@ Vom Klon bis zur ersten Antwort im Browser.
 brew install uv git
 ```
 
-`uv` für Python-Env. `mlx-lm` wird via `uv sync` aus `pyproject.toml`
-installiert — kein separater Tool-Manager nötig.
+`uv` verwaltet die Python-Env aus `pyproject.toml`.
 
 ---
 
@@ -32,50 +31,36 @@ installiert — kein separater Tool-Manager nötig.
 ```bash
 git clone git@github.com:jannisg0/klartext.git
 cd klartext
-uv sync                  # erstellt .venv, installiert mlx-lm, mlx-embeddings, openai, etc.
+uv sync                  # erstellt .venv, installiert openai, ChromaDB, FastAPI etc.
 uv run pre-commit install
 ```
 
-`uv sync` zieht `mlx-lm`, `mlx-embeddings`, `openai`, ChromaDB,
-FastAPI, ragas + alle Test-Deps in ~1 min.
+`uv sync` zieht `openai`, ChromaDB, FastAPI, ragas + alle Test-Deps in
+~1 min.
 
 ---
 
-## 3. MLX-LLM-Server starten
-
-```bash
-uv run mlx_lm.server --model mlx-community/Qwen3.5-2B-OptiQ-4bit --port 8000
-```
-
-Erster Start lädt das Modell von HuggingFace (~2 GB, einmalig in HF-Cache).
-Server läuft dann auf `:8000/v1` (OpenAI-kompatibler Endpunkt).
-
-**Escape-Hatch (Ollama):** Wer stattdessen Ollama nutzen will:
-```bash
-brew install ollama && ollama serve
-ollama pull qwen3:14b
-# in .env: LLM_BACKEND=ollama, OLLAMA_MODEL_MAIN=qwen3:14b
-```
-
----
-
-## 4. Environment-Konfiguration
+## 3. Environment-Konfiguration
 
 ```bash
 cp .env.example .env
 ```
 
-Wichtigste Knobs (komplette Liste in `.env.example`):
+**`OPENAI_API_KEY` in `.env` eintragen** — ohne Key schlägt jeder
+LLM-/Embedding-Call fehl. Wichtigste weitere Knobs (komplette Liste in
+`.env.example`):
 
 | Variable | Default | Zweck |
 |----------|---------|-------|
-| `LLM_BACKEND` | `mlx` | `mlx` → mlx-lm Server auf `OMLX_BASE_URL`; `ollama` → Ollama OpenAI-Gateway |
-| `OMLX_MODEL` | `mlx-community/Qwen3.5-2B-OptiQ-4bit` | Modell-ID für mlx-lm Server |
-| `OLLAMA_MODEL_MAIN` | `qwen3:14b` | Antwort-LLM (Escape-Hatch) |
-| `OLLAMA_MODEL_HELPER` | `qwen3:4b` | Enrichment + Query-Expansion (Escape-Hatch) |
+| `OPENAI_BASE_URL` | leer (`api.openai.com`) | Alternativer Endpunkt (Azure/Proxy) |
+| `OPENAI_MODEL_MAIN` | `gpt-4o-mini` | Antwort-Generierung |
+| `OPENAI_MODEL_HELPER` | `gpt-4o-mini` | Enrichment + Query-Expansion |
+| `OPENAI_MODEL_RERANK` | `gpt-4o-mini` | Log-Prob-Reranking (braucht logprobs-Support) |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` | Dense-Vektoren |
+| `RERANK_CANDIDATE_POOL` | `12` | Wie viele Hits der Reranker scort (1 API-Call je Hit) |
 | `RERANK_TOP_K` | `5` | Chunks im LLM-Prompt |
-| `RERANK_SCORE_THRESHOLD` | `0.2` | Mindestrelevanz (0..1) |
-| `QUERY_EXPANSION_ENABLED` | `false` | Alt-Formulierungen via Helper-LLM |
+| `RERANK_SCORE_THRESHOLD` | `0.3` | Mindestrelevanz (0..1) |
+| `QUERY_EXPANSION_ENABLED` | `true` | Alt-Formulierungen via Helper-LLM |
 | `CONTEXTUAL_ENRICHMENT_ENABLED` | `true` | 1 Kontext-Satz pro Chunk beim Ingest |
 | `CORS_ORIGIN` | `http://localhost:5173` | Vite-Dev-Server |
 
@@ -109,8 +94,11 @@ uv run python -m scripts.ingest
 ```
 
 Erster Lauf:
-- BGE-M3 (`bge-m3-mlx-8bit`) wird von HF geladen (~1.2 GB, einmalig).
-- Pro Chunk ein Helper-LLM-Call für Enrichment (bei 63 Chunks ~5 min).
+
+- Embeddings + Enrichment laufen als OpenAI-API-Calls, kein
+  Modell-Download.
+- Pro Chunk ein Helper-LLM-Call für Enrichment (bei 63 Chunks ~2-3 min,
+  abhängig von der API-Latenz).
 - Schreibt `chromadb/chroma.sqlite3`, `chromadb/bm25_index.pkl`,
   `chromadb/enrichment_cache.json`.
 
@@ -129,7 +117,7 @@ Health-Check:
 
 ```bash
 curl -s http://127.0.0.1:8001/health
-# {"status":"ok","ollama":true,"chromadb":true,"bm25":true,"chunks":62}
+# {"status":"ok","llm":true,"chromadb":true,"bm25":true,"chunks":62}
 ```
 
 Smoke-Test:

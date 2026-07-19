@@ -7,25 +7,36 @@ debug`).
 
 ---
 
-## Backend hängt minutenlang vor dem ersten Token
+## `openai.AuthenticationError: Incorrect API key provided`
 
-**Symptom:** Curl bleibt 60–180 s ohne Bytes hängen, dann kommen
-Tokens.
+**Symptom:** `/chat` liefert 500, Backend-Log zeigt
+`AuthenticationError` beim ersten LLM- oder Embedding-Call.
 
-**Ursache:** Thinking-fähige Modelle (Gemma 4, Qwen3-Familie)
-führen vor dem ersten User-Token einen internen Chain-of-Thought-
-Pass aus. Bei einem 8B-Modell mit 1000-Token-Prompt kostet das
-60–150 s.
+**Ursache:** `OPENAI_API_KEY` fehlt in `.env` oder ist leer —
+`backend/config.py` defaultet bewusst auf `""`, damit der Key nie im
+Code steht.
 
-**Fix:** Im Code bereits gesetzt — `extra_body={"chat_template_kwargs":
-{"enable_thinking": False}}` in allen `completions.create()`-Calls in
-`backend/llm.py` und `backend/reranker.py`. Sicherstellen, dass die
-Dateien aktuell sind (`git log -- backend/llm.py | head` sollte
-`fix(llm): disable thinking mode via extra_body for all completions calls`
-enthalten).
+**Fix:** `cp .env.example .env` (falls noch nicht geschehen), Key aus
+dem OpenAI-Dashboard eintragen, Backend neu starten. Health-Check
+prüft das vorab: `curl /health | jq .llm` → `false` heißt Key fehlt
+oder ist ungültig.
 
-Wer trotzdem CoT will: `enable_thinking: True` setzen und Latenz
-auf ~3 min hochfahren.
+---
+
+## `openai.RateLimitError` / `/chat` bricht mitten im Stream ab
+
+**Symptom:** Erste Tokens kommen, dann Fehler im Log, Stream endet
+ohne `done`-Event.
+
+**Ursache:** Der Reranker macht bis zu `RERANK_CANDIDATE_POOL`
+API-Calls **pro Query** (Default 12), zusätzlich Query-Expansion +
+Enrichment beim Ingest. Bei niedrigem Tier-Limit reicht das für ein
+Rate-Limit.
+
+**Fix:** `RERANK_CANDIDATE_POOL` in `.env` senken (z. B. auf 6–8),
+oder `QUERY_EXPANSION_ENABLED=false` setzen. Für den Ingest: Backoff
+ist nicht eingebaut — bei großen PDF-Mengen ggf. in Batches
+ingestieren.
 
 ---
 
@@ -57,8 +68,8 @@ Wenn nach `git pull` noch nicht da: Vite Hot-Reload, dann
 **Symptom:** `citations`-Event kommt mit `verified: []` und
 `unverified: []`. Antwort hat keine `[PARTEI – Seite X]`-Stellen.
 
-**Ursache:** Kleine instruct-Modelle (qwen3.5:0.8b, qwen3.5:2b
-ohne Few-Shot) ignorieren abstrakte Format-Regeln.
+**Ursache:** Kleine/günstige Modelle (z. B. `gpt-4o-mini` ohne
+Few-Shot) ignorieren abstrakte Format-Regeln.
 
 **Fix:** Im Code bereits gefixt — `backend/prompt_builder.py`
 enthält Few-Shot-Beispiele + dynamische Citation-Whitelist
@@ -86,24 +97,29 @@ deinem System auftritt: Code-Stand prüfen
 
 ---
 
-## `ValueError: Received 126 parameters not in model`
+## `chromadb.errors.InvalidDimensionException` nach Modell-/Embedding-Wechsel
 
-**Symptom:** `mlx_lm.server` crasht beim Start.
+**Symptom:** `collection.query()` oder `.add()` wirft einen
+Dimension-Mismatch, obwohl der Ingest vorher lief.
 
-**Ursache:** Multimodales Modell (VLM) — Gewichte unter
-`language_model.model.*` statt `model.layers.*`. `mlx-lm` versteht
-das Layout nicht.
+**Ursache:** ChromaDB-Collections sind auf die Dimension des
+Embeddings festgenagelt, mit dem sie befüllt wurden. Ein Wechsel von
+`EMBEDDING_MODEL` (z. B. `text-embedding-3-small` → `-large`) oder ein
+Ändern von `EMBEDDING_DIMENSIONS` erzeugt einen anderen Vektorraum —
+alte und neue Vektoren sind inkompatibel.
 
-**Fix:** Anderes Modell wählen. Empfohlen: `mlx-community/Qwen3.5-2B-OptiQ-4bit`
-(reines LLM, kein VLM). Oder `LLM_BACKEND=ollama` + Ollama-MLX-Runner
-der VLMs unterstützt.
+**Fix:** Nach jedem Embedding-Modell-/Dimensions-Wechsel:
+ChromaDB-Collections leeren (`chromadb/`-Inhalt + `bm25_index.pkl`
+löschen) und `uv run python scripts/ingest.py` neu laufen lassen.
+Der `enrichment_cache.json` darf bleiben (content-basierter Cache,
+unabhängig vom Embedding-Modell).
 
 ---
 
 
-## "Port 5173 / 8000 / 8001 is already in use"
+## "Port 5173 / 8001 is already in use"
 
-**Symptom:** Vite, mlx-lm Server oder Uvicorn schmeißt bei Start einen Bind-Error.
+**Symptom:** Vite oder Uvicorn schmeißt bei Start einen Bind-Error.
 
 **Ursache:** Ein Zombie-Prozess hält noch den Port (oft eine alte
 Background-Session).
@@ -111,22 +127,9 @@ Background-Session).
 **Fix:**
 ```bash
 lsof -nP -iTCP:5173 -sTCP:LISTEN     # Vite Frontend
-lsof -nP -iTCP:8000 -sTCP:LISTEN     # mlx-lm Inference-Server
 lsof -nP -iTCP:8001 -sTCP:LISTEN     # FastAPI Backend
 kill <PID>
 ```
-
----
-
-## `gemma4:e4b-mlx` braucht ewig zu downloaden / abgebrochen
-
-**Symptom:** `ollama pull gemma4:e4b-mlx` hängt bei 33 % bei 9.6 GB.
-
-**Ursache:** Ohne HF-Token rate-limited HF-Hub; das MoE-Modell ist
-groß (9.6 GB) und die Verbindung kann mid-stream geschlossen werden.
-
-**Fix:** Pull wiederholen — Ollama resumiert vom partial-blob. Oder
-einen HF-Token in der Umgebung setzen (`HF_TOKEN=...`).
 
 ---
 
@@ -138,14 +141,16 @@ einen HF-Token in der Umgebung setzen (`HF_TOKEN=...`).
 **Ursachen-Checklist:**
 1. **Ingest gelaufen?** `curl /health | jq .chunks` — wenn 0, dann
    `uv run python -m scripts.ingest` ausführen.
-2. **mlx-lm-Server läuft?** Log-Prob-Reranker schlägt lautlos fehl
-   wenn `:8000` down ist → alle Scores 0.0 → `below_threshold`.
-   `curl http://localhost:8000/v1/models` prüfen.
-3. **Thinking-Modus aktiv?** `extra_body` fehlt oder wird vom Server
-   ignoriert → „Thinking"-Token statt „Ja/Nein" → Score 0.0.
+2. **OpenAI-API erreichbar / Key gültig?** Log-Prob-Reranker schlägt
+   lautlos fehl wenn der Call fehlschlägt → alle Scores 0.0 →
+   `below_threshold`. `curl /health | jq .llm` prüfen; Backend-Log auf
+   `AuthenticationError`/`RateLimitError` durchsuchen.
+3. **Ja/Nein-Tokenset veraltet?** `_JA_TOKENS`/`_NEIN_TOKENS` in
+   `backend/reranker.py` matchen ggf. nicht die Top-Logprob-Tokens des
+   aktuell konfigurierten Modells → Score 0.0 für alle Chunks.
    Backend-Log zeigt `chat.empty_context below_threshold=True`.
-4. **Threshold zu strikt?** `RERANK_SCORE_THRESHOLD` in `.env` auf
-   `0.2` setzen.
+4. **Threshold zu strikt?** `RERANK_SCORE_THRESHOLD` in `.env`
+   senken (Default `0.3`).
 5. **Party-Filter zu eng?** Wenn nur SPD ingestet ist und User filtert
    auf CDU → no hits. Auf "alle" stellen oder weitere PDFs ingesten.
 6. **SSE-Parser-Bug** (siehe oben) — wenn curl Tokens zeigt aber
@@ -161,5 +166,6 @@ einen HF-Token in der Umgebung setzen (`HF_TOKEN=...`).
 **Fix:** `uv run uvicorn ... --log-level debug` für vollständigen
 Trace. Häufige Auslöser:
 - ChromaDB-Collection leer (siehe oben Ingest).
-- mlx-lm-Server nicht erreichbar (`uv run mlx_lm.server ...` läuft auf `:8000`?).
-- BGE-M3-Modell konnte nicht geladen werden (Disk voll / HF-Cache korrupt).
+- `OPENAI_API_KEY` fehlt oder ungültig (siehe oben).
+- OpenAI-API nicht erreichbar (Netzwerk / `OPENAI_BASE_URL` falsch
+  konfiguriert, falls gesetzt).

@@ -1,9 +1,10 @@
 # Klartext
 
-Lokaler politischer RAG-Chatbot für ein Hochschulprojekt. Beantwortet Fragen
+Politischer RAG-Chatbot für ein Hochschulprojekt. Beantwortet Fragen
 zu Wahlprogrammen auf Basis verifizierter Quellenangaben, optional im Stil
 gewählter Politiker:innen (Persona-Modus). Der Name verpflichtet: klare
-Sprache, verifizierte Zitate, keine Halluzinationen.
+Sprache, verifizierte Zitate, keine Halluzinationen. LLM und Embeddings
+laufen über die OpenAI-API; Retrieval + Vektor-DB bleiben lokal.
 
 Ziel ist Pipeline-Qualität auf professionellem Niveau – Hybrid Retrieval,
 Log-Prob Reranking, Contextual Chunks, ragas-basierte Evaluation.
@@ -14,14 +15,14 @@ Log-Prob Reranking, Contextual Chunks, ragas-basierte Evaluation.
 
 - **Package Manager**: uv (pyproject.toml + uv.lock)
 - **Python**: >=3.11
-- **LLM (MLX, default)**: `mlx-community/gemma-4-e4b-it-OptiQ-4bit` via
-  `mlx-lm --server` (OpenAI-kompatibler Inference-Server auf `:8000`).
-  Ein Gewichtssatz für Answer-Generation und Helper-Rolle.
-- **LLM (Ollama, Escape Hatch)**: `LLM_BACKEND=ollama` — beide Pfade
-  nutzen die OpenAI-SDK gegen den jeweiligen Endpunkt (`/v1`).
-- **Embeddings**: `mlx-community/bge-m3-mlx-8bit` via mlx-embeddings
+- **LLM**: `gpt-4o-mini` via OpenAI Chat Completions (OpenAI SDK). Ein
+  Modell für Answer-Generation, Helper-Rolle und Reranking; per
+  `OPENAI_MODEL_MAIN` / `OPENAI_MODEL_HELPER` / `OPENAI_MODEL_RERANK`
+  einzeln überschreibbar. `OPENAI_BASE_URL` erlaubt Azure/Proxy.
+- **Embeddings**: `text-embedding-3-small` (1536 dims) via OpenAI
+  Embeddings-API. `EMBEDDING_DIMENSIONS` pinnt optional die Dimension.
 - **Reranker**: Log-Prob-Reranker via Chat Completions — kein separates
-  Reranker-Modell, nutzt denselben Inference-Server.
+  Reranker-Modell, nutzt dasselbe OpenAI-Modell (logprobs).
 - **Vector DB**: ChromaDB (lokal, persistiert)
 - **Sparse Index**: rank_bm25 (in-memory, persistiert als pickle)
 - **PDF-Parsing**: PyMuPDF (layout-aware mit Heading-Detection)
@@ -45,8 +46,8 @@ Log-Prob Reranking, Contextual Chunks, ragas-basierte Evaluation.
    - NIE über Sektionsgrenzen chunken
    - `section_path` als Metadatum: `"Wirtschaft > Steuerpolitik > Vermögensteuer"`
 3. **Contextual Enrichment** (Anthropic-Methode):
-   - Pro Chunk Call an das Helper-LLM (OpenAI SDK gegen mlx-lm Server
-     oder Ollama `/v1` im Escape-Hatch):
+   - Pro Chunk Call an das Helper-LLM (OpenAI SDK,
+     `OPENAI_MODEL_HELPER`):
      ```
      Document-Kontext: {section_path}
      Chunk: {chunk}
@@ -58,7 +59,7 @@ Log-Prob Reranking, Contextual Chunks, ragas-basierte Evaluation.
      content-basiert. Ein Modellwechsel invalidiert den Cache **nicht**;
      bestehende Enrichments bleiben, neue Chunks bekommen die Sätze vom
      aktuell aktiven Helper-Modell.
-4. **Embedding mit BGE-M3** (mlx-embeddings, `bge-m3-mlx-8bit`):
+4. **Embedding** (OpenAI, `text-embedding-3-small`, batched):
    - dense vector → ChromaDB Collection `klartext_manifestos`
    - sparse weights → BM25 Index (Term-Frequencies)
 5. **Metadaten**: `{party, section_path, page, chunk_id, context, source_pdf}`.
@@ -73,13 +74,15 @@ Log-Prob Reranking, Contextual Chunks, ragas-basierte Evaluation.
    ```
    → 3 Queries total.
 3. **Hybrid Retrieval** (für JEDE Query):
-   - a) Dense via BGE-M3 + ChromaDB → top 30
+   - a) Dense via OpenAI-Embeddings + ChromaDB → top 30
    - b) Sparse via rank_bm25 → top 30
 4. **RRF Fusion**: alle Listen poolen, Score `1/(60+rank)` summieren, top 30 keepen.
 5. **Log-Prob Reranking** via Chat Completions (kein separates Modell):
+   - Kandidaten-Pool auf `rerank_candidate_pool` (default 12) kappen —
+     jeder Hit ist ein API-Call
    - Pro Hit: LLM antwortet „Ja/Nein" auf Relevanzfrage
    - Log-Prob des „Ja"-Tokens = Relevanz-Score
-   - Top 5 keepen, Score < threshold (default `0.2`) → leeres Ergebnis
+   - Top 5 keepen, Score < threshold (default `0.3`) → leeres Ergebnis
 6. **Prompt-Konstruktion** (siehe System-Prompts unten).
 7. **LLM-Generation** via OpenAI SDK (`chat_stream`), streaming.
 8. **Citation Verification post-hoc**:
@@ -217,22 +220,23 @@ klartext/
 
 ## Setup-Reihenfolge
 
-1. `brew install uv git` (Apple Silicon Mac vorausgesetzt)
+1. `brew install uv git`
 2. `git clone <repo> klartext && cd klartext` (oder neu initialisiert)
-3. `uv sync` (zieht `mlx-lm`, `mlx-embeddings`, `openai` etc.)
+3. `uv sync` (zieht `openai`, ChromaDB, FastAPI etc.)
 4. `uv run pre-commit install`
-5. `cp .env.example .env` und ggf. anpassen
+5. `cp .env.example .env` und **`OPENAI_API_KEY` eintragen**
 6. Wahlprogramm-PDFs in `data/manifestos/` ablegen (`spd.pdf`, `cdu.pdf`, ...)
 7. Tweet-JSONs in `data/tweets/` ablegen
 8. `data/eval/goldset.json` mit Q&A-Paaren befüllen (~30-50)
-9. `uv run python scripts/ingest.py` (erster Lauf zieht das MLX-Modell
-   von HuggingFace, ~5 GB; danach im HF-Cache)
+9. `uv run python scripts/ingest.py` (embedded via OpenAI-API, kein
+   Modell-Download)
 10. `uv run python scripts/eval.py` (Baseline messen)
 11. `uv run uvicorn backend.main:app --reload --port 8001`
 12. `cd frontend && npm install && npm run dev`
 
-Escape-Hatch: `LLM_BACKEND=ollama` setzen, `ollama serve` starten —
-OpenAI SDK zeigt dann auf `OLLAMA_HOST/v1` statt auf den mlx-lm Server.
+Alternativer Endpunkt (Azure/Proxy/lokaler OpenAI-kompatibler Server):
+`OPENAI_BASE_URL` in `.env` auf die `/v1`-URL setzen; das OpenAI SDK
+zeigt dann dorthin statt auf `api.openai.com`.
 
 ---
 

@@ -106,17 +106,18 @@ logs/
 
 ## A/B-Vergleiche
 
-Der `LLM_BACKEND=mlx|ollama`-Switch (siehe
-[`DESIGN-DECISIONS.md`](DESIGN-DECISIONS.md)) ermöglicht
-gegenüberstellende Eval-Läufe:
+Die `OPENAI_MODEL_MAIN` / `OPENAI_MODEL_HELPER` / `OPENAI_MODEL_RERANK`-
+Variablen (siehe [`DESIGN-DECISIONS.md`](DESIGN-DECISIONS.md))
+ermöglichen gegenüberstellende Eval-Läufe:
 
 ```bash
-LLM_BACKEND=ollama OLLAMA_MODEL_MAIN=qwen3.5:2b-mlx uv run ... # MLX-Pfad
-LLM_BACKEND=ollama OLLAMA_MODEL_MAIN=qwen3:14b      uv run ... # Legacy-Baseline
+OPENAI_MODEL_MAIN=gpt-4o-mini uv run python scripts/eval.py  # Default
+OPENAI_MODEL_MAIN=gpt-4o      uv run python scripts/eval.py  # Quality-Baseline
 ```
 
 Sweeps über `RERANK_TOP_K`, `RERANK_SCORE_THRESHOLD`,
-`CONTEXTUAL_ENRICHMENT_ENABLED` kommen in derselben Form.
+`RERANK_CANDIDATE_POOL`, `CONTEXTUAL_ENRICHMENT_ENABLED` kommen in
+derselben Form.
 
 ---
 
@@ -144,6 +145,6 @@ ausreichend.
 Nächste Schritte (Session G):
 1. 30+ Goldset-Fragen kuratieren über die 6 bereits ingesteten Parteien.
 2. `scripts/eval.py` Implementation: ragas + custom citation-metric.
-3. Baseline-Lauf gegen `qwen3.5:2b-mlx` einfangen.
+3. Baseline-Lauf gegen `gpt-4o-mini` einfangen.
 4. Iteration: Threshold / TopK / Few-Shot tunen, bis
    `context_recall ≥ 0.7` und `citation_faithfulness ≥ 0.95`.

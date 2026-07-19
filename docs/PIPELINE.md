@@ -35,7 +35,7 @@ tokenize=None)`:
   `{party}_p{page}_c{idx}`.
 
 Tokenizer wird injiziert (Default Whitespace-Split; Produktion
-nutzt BGE-M3 oder tiktoken).
+nutzt `tiktoken`).
 
 ### 3. Contextual Enrichment — `backend/enricher.py`
 
@@ -50,11 +50,13 @@ bekommen Sätze vom neuen Modell.
 
 Toggle: `CONTEXTUAL_ENRICHMENT_ENABLED=true|false`.
 
-### 4. Embedding — BGE-M3 via mlx-embeddings
+### 4. Embedding — OpenAI Embeddings-API
 
-`mlx-community/bge-m3-mlx-8bit` läuft via `mlx-embeddings` auf Apple
-Silicon. Liefert dense Vektoren (1024-dim) für ChromaDB. Sparse-Output
-wird **nicht** verwendet — Sparse-Pfad nutzt BM25 stattdessen.
+`text-embedding-3-small` (default, 1536-dim) via
+`client.embeddings.create()`, gebatcht (~256 Texte pro Call). Liefert
+dense Vektoren für ChromaDB. `EMBEDDING_DIMENSIONS` pinnt optional eine
+kleinere Dimension (API-seitiges Truncation). Sparse-Retrieval nutzt
+BM25 statt eines Sparse-Embedding-Outputs.
 
 ### 5. BM25-Persistenz — `backend/bm25_index.py`
 
@@ -78,15 +80,15 @@ Tweets analog ohne Chunking → Collection `klartext_tweets`.
 
 ### 1. Query Expansion (optional) — `backend/retriever.py:expand_query`
 
-Helper-LLM-Call (`Qwen3.5-2B-OptiQ-4bit` via mlx-lm Server) für 2
-Alt-Formulierungen. Toggle: `QUERY_EXPANSION_ENABLED`. Default `false`
-weil der zusätzliche LLM-Call ~5–30 s kostet.
+Helper-LLM-Call (`OPENAI_MODEL_HELPER`, default `gpt-4o-mini`) für 2
+Alt-Formulierungen. Toggle: `QUERY_EXPANSION_ENABLED`, default `true`.
+Kostet einen zusätzlichen API-Call pro Query.
 
 ### 2. Hybrid Retrieval — `backend/retriever.py:HybridRetriever.retrieve`
 
 Pro Query:
-- **Dense**: `BGE-M3.encode(query)` → `collection.query(top_k=30,
-  where={'party': {'$in': party_filter}})`.
+- **Dense**: `embedder.embed([query])` (OpenAI-API) →
+  `collection.query(top_k=30, where={'party': {'$in': party_filter}})`.
 - **Sparse**: `bm25.search(query, top_k=30)`, post-Filter über
   ID-Prefix (`spd_*`, `cdu_*`, …) für party-Filter.
 
@@ -100,17 +102,21 @@ Pool aller Listen, sortiert absteigend nach Score, top 30 keepen.
 
 ### 4. Log-Prob Reranking — `backend/reranker.py`
 
-Kein separates Reranker-Modell. Nutzt denselben mlx-lm-Server.
+Kein separates Reranker-Modell. Nutzt dieselbe OpenAI-API
+(`OPENAI_MODEL_RERANK`, default `gpt-4o-mini`).
+
+Vor dem Rerank kappt `_stream_chat` den RRF-Pool auf
+`RERANK_CANDIDATE_POOL` (default 12) — jeder Hit im Pool kostet einen
+eigenen API-Call, das begrenzt Kosten und Latenz.
 
 `LogProbReranker.rerank(query, hits, top_k=5)`:
 - Pro Hit: LLM-Call mit `max_tokens=1`, `logprobs=True`,
   `top_logprobs=5`. Frage: „Ist dieser Text relevant für die Frage?
   Antworte nur Ja oder Nein."
 - Score = `P(Ja) / (P(Ja) + P(Nein))` — normalisiert über Ja/Nein-Masse,
-  damit Thinking-Tokens nicht den Score verwässern.
-- `extra_body={"chat_template_kwargs": {"enable_thinking": False}}`
-  deaktiviert Thinking-Modus bei Qwen3/Gemma-Modellen.
-- Drop Hits mit Score < `RERANK_SCORE_THRESHOLD` (default `0.2`).
+  damit unrelated Tokens in den Top-Logprobs den Score nicht
+  verwässern.
+- Drop Hits mit Score < `RERANK_SCORE_THRESHOLD` (default `0.3`).
 - Wenn Top-Hit < Threshold → `below_threshold=True` Signal.
 
 ### 5. Prompt-Konstruktion — `backend/prompt_builder.py`
@@ -133,15 +139,9 @@ Conversation-History wird auf `MAX_HISTORY=10` Messages gekappt.
 ### 6. LLM-Streaming — `backend/llm.py`
 
 `OpenAILLM.chat_stream(messages)`:
-- OpenAI SDK gegen `mlx-lm --server` auf `:8000/v1` (MLX-Default)
-  oder gegen Ollama-OpenAI-Gateway (Escape-Hatch).
-- `extra_body={"chat_template_kwargs": {"enable_thinking": False}}`
-  deaktiviert Thinking-Modus — **kritisch**, sonst denken Qwen3/Gemma-
-  Modelle 30–150 s intern bevor das erste Token kommt.
+- OpenAI SDK gegen `api.openai.com` (Default) oder gegen
+  `OPENAI_BASE_URL`, falls gesetzt (Azure/Proxy).
 - Yielded werden nur nicht-leere `delta.content`-Strings.
-
-Escape-Hatch: `LLM_BACKEND=ollama` zeigt denselben `OpenAILLM` auf
-Ollalas `/v1`-Endpoint. Kein separates `OllamaLLM`-Klasse nötig.
 
 ### 7. Citation Verification — `backend/citation_verifier.py`
 

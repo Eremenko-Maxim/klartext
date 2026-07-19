@@ -13,7 +13,7 @@ verlinkt.
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Pipeline-Übersicht + Modul-Map + Datenfluss | Wer das System verstehen will |
 | [`PIPELINE.md`](PIPELINE.md) | Ingestion + Runtime im Detail mit Default-Werten | Contributors, Reviewer |
 | [`DESIGN-DECISIONS.md`](DESIGN-DECISIONS.md) | Trade-offs hinter den großen Entscheidungen | Reviewer, neue Maintainer |
-| [`SETUP.md`](SETUP.md) | Schritt-für-Schritt-Installation auf Apple Silicon | Erste Inbetriebnahme |
+| [`SETUP.md`](SETUP.md) | Schritt-für-Schritt-Installation | Erste Inbetriebnahme |
 | [`API.md`](API.md) | `/health` + `/chat` SSE-Contract mit JSON-Beispielen | Frontend-Integration, Third-Party-Clients |
 | [`FRONTEND.md`](FRONTEND.md) | Komponenten-Layout + Dev-Loop + SSE-Client | Frontend-Arbeit |
 | [`EVALUATION.md`](EVALUATION.md) | Goldset + ragas-Plan (Session G) | Qualitätsmessung |
