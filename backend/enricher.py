@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -55,10 +57,14 @@ def _clean(response: str) -> str:
 
 
 class ContextEnricher:
-    def __init__(self, *, llm: _LLM, cache_path: Path, enabled: bool = True) -> None:
+    def __init__(
+        self, *, llm: _LLM, cache_path: Path, enabled: bool = True, max_workers: int = 8
+    ) -> None:
         self._llm = llm
         self._cache_path = Path(cache_path)
         self._enabled = enabled
+        self._max_workers = max_workers
+        self._cache_lock = threading.Lock()
         self._cache: dict[str, str] = self._load_cache()
 
     def _load_cache(self) -> dict[str, str]:
@@ -77,7 +83,8 @@ class ContextEnricher:
             return self._wrap(chunk, context="")
 
         key = chunk_cache_key(chunk)
-        cached = self._cache.get(key)
+        with self._cache_lock:
+            cached = self._cache.get(key)
         if cached is not None:
             return self._wrap(chunk, context=cached)
 
@@ -86,12 +93,17 @@ class ContextEnricher:
         context = _clean(raw)
         if not context:
             raise ValueError(f"empty enrichment response for {chunk.chunk_id}")
-        self._cache[key] = context
-        self._save_cache()
+        with self._cache_lock:
+            self._cache[key] = context
+            self._save_cache()
         return self._wrap(chunk, context=context)
 
     def enrich_batch(self, chunks: list[Chunk]) -> list[EnrichedChunk]:
-        return [self.enrich(c) for c in chunks]
+        if len(chunks) <= 1 or self._max_workers <= 1:
+            return [self.enrich(c) for c in chunks]
+
+        with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
+            return list(pool.map(self.enrich, chunks))
 
     @staticmethod
     def _wrap(chunk: Chunk, *, context: str) -> EnrichedChunk:

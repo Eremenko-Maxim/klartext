@@ -9,6 +9,8 @@ The enricher must:
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -113,8 +115,30 @@ def test_enricher_disabled_returns_empty_context(tmp_path: Path):
     assert llm.calls == []
 
 
+class _KeyedFakeLLM:
+    """Thread-safe fake that answers by prompt content, not call order.
+
+    Needed because enrich_batch dispatches concurrently: a call-order
+    queue (like ``_FakeLLM``) can't tell which thread's chunk it's
+    answering.
+    """
+
+    def __init__(self, mapping: dict[str, str]):
+        self.mapping = mapping
+        self.calls: list[str] = []
+        self._lock = threading.Lock()
+
+    def generate(self, prompt: str) -> str:
+        with self._lock:
+            self.calls.append(prompt)
+        for needle, response in self.mapping.items():
+            if needle in prompt:
+                return response
+        raise AssertionError(f"unexpected prompt: {prompt}")
+
+
 def test_enrich_batch_returns_same_order(tmp_path: Path):
-    llm = _FakeLLM(responses=["ctx-a", "ctx-b", "ctx-c"])
+    llm = _KeyedFakeLLM({"aaa": "ctx-a", "bbb": "ctx-b", "ccc": "ctx-c"})
     enricher = ContextEnricher(llm=llm, cache_path=tmp_path / "cache.json", enabled=True)
     chunks = [
         _chunk("aaa", "S > X"),
@@ -126,6 +150,24 @@ def test_enrich_batch_returns_same_order(tmp_path: Path):
 
     assert [o.context for o in out] == ["ctx-a", "ctx-b", "ctx-c"]
     assert [o.chunk_id for o in out] == [c.chunk_id for c in chunks]
+
+
+def test_enrich_batch_runs_concurrently(tmp_path: Path):
+    class _SlowLLM:
+        def generate(self, prompt: str) -> str:
+            time.sleep(0.2)
+            return "ctx"
+
+    enricher = ContextEnricher(
+        llm=_SlowLLM(), cache_path=tmp_path / "cache.json", enabled=True, max_workers=8
+    )
+    chunks = [_chunk(f"chunk-{i}", f"S > {i}") for i in range(8)]
+
+    t0 = time.monotonic()
+    enricher.enrich_batch(chunks)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 0.2 * len(chunks)
 
 
 def test_enricher_raises_on_empty_llm_response(tmp_path: Path):

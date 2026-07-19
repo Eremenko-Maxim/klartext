@@ -298,6 +298,7 @@ def main() -> None:
         llm=helper_llm,
         cache_path=settings.enrichment_cache_path,
         enabled=enrichment_enabled,
+        max_workers=settings.ingest_enrichment_concurrency,
     )
 
     chroma_client = chromadb.PersistentClient(path=str(chromadb_path))

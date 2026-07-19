@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     # Feature flags
     query_expansion_enabled: bool = True
     contextual_enrichment_enabled: bool = True
+    ingest_enrichment_concurrency: int = 8
 
     # API
     cors_origin: str = "http://localhost:5173"
