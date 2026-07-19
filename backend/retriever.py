@@ -1,4 +1,4 @@
-"""Hybrid retrieval: dense (BGE-M3 + ChromaDB) + sparse (BM25) + RRF.
+"""Hybrid retrieval: dense (embeddings + ChromaDB) + sparse (BM25) + RRF.
 
 The retriever holds references to the embedder, the ChromaDB collection
 and the in-memory BM25 index. It supports optional query expansion (via

@@ -6,9 +6,8 @@ Tweets:       JSON -> embedded -> ChromaDB (``klartext_tweets``).
 
 The orchestration functions take the LLM, embedder, and collection as
 arguments so they can be exercised in unit tests with fakes. ``main()``
-wires up the real LLM (mlx-lm server via OpenAI SDK by default, Ollama
-OpenAI gateway via ``LLM_BACKEND=ollama``) + mlx-embeddings + ChromaDB
-stack and is what ``uv run python scripts/ingest.py`` calls.
+wires up the real OpenAI helper LLM + OpenAI embeddings + ChromaDB stack
+and is what ``uv run python scripts/ingest.py`` calls.
 """
 
 from __future__ import annotations
@@ -230,92 +229,74 @@ def ingest_tweets(
     return len(items)
 
 
-def _build_helper_llm():
-    """Build the helper LLM (mlx-lm server by default, Ollama via ``LLM_BACKEND=ollama``).
+def _build_helper_llm(settings, client):
+    """Build the helper LLM (query-independent enrichment role) against OpenAI.
 
-    Both backends are reached via the OpenAI SDK.  The enricher only
-    needs ``generate(prompt) -> str``, which ``OpenAILLM`` satisfies.
+    The enricher only needs ``generate(prompt) -> str``, which
+    ``OpenAILLM`` satisfies.
     """
-    import os
-
-    from openai import OpenAI
-
     from backend.llm import GenerationConfig, OpenAILLM
 
-    backend = os.getenv("LLM_BACKEND", "mlx").lower()
-    max_tokens = int(os.getenv("MLX_MAX_TOKENS", "1024"))
-
-    if backend == "ollama":
-        ollama_host = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-        helper_model = os.getenv("OLLAMA_MODEL_HELPER", "qwen3:4b")
-        client = OpenAI(base_url=ollama_host.rstrip("/") + "/v1", api_key="not-needed")
-        cfg = GenerationConfig(model=helper_model, num_ctx=max_tokens)
-        return OpenAILLM(completions=client.chat.completions, config=cfg)
-
-    omlx_base_url = os.getenv("OMLX_BASE_URL", "http://localhost:8000/v1")
-    omlx_model = os.getenv("OMLX_MODEL", "mlx-community/gemma-4-e4b-it-OptiQ-4bit")
-    client = OpenAI(base_url=omlx_base_url, api_key="not-needed")
-    cfg = GenerationConfig(model=omlx_model, num_ctx=max_tokens)
+    cfg = GenerationConfig(model=settings.openai_model_helper, num_ctx=settings.openai_max_tokens)
     return OpenAILLM(completions=client.chat.completions, config=cfg)
 
 
-def main() -> None:
-    """CLI entry. Wires up the helper LLM + mlx-embeddings + ChromaDB from env."""
-    import os
+def _openai_client(settings):
+    """OpenAI client for ingestion. api key comes from ``.env`` via ``Settings``
+    and is passed explicitly (pydantic-settings does not export it to the env)."""
+    from openai import OpenAI
 
+    return OpenAI(api_key=settings.openai_api_key, base_url=settings.openai_base_url)
+
+
+def main() -> None:
+    """CLI entry. Wires up the OpenAI helper LLM + embeddings + ChromaDB."""
     from dotenv import load_dotenv
 
     import chromadb
+    from backend.config import get_settings
 
     load_dotenv()
+    settings = get_settings()
     project_root = Path(__file__).resolve().parent.parent
     manifestos_dir = project_root / "data" / "manifestos"
     tweets_dir = project_root / "data" / "tweets"
-    chromadb_path = Path(os.getenv("CHROMADB_PATH", str(project_root / "chromadb")))
-    bm25_path = chromadb_path / "bm25_index.pkl"
+    chromadb_path = settings.chromadb_path
+    bm25_path = settings.bm25_path
 
-    helper_llm = _build_helper_llm()
+    client = _openai_client(settings)
+    helper_llm = _build_helper_llm(settings, client)
 
-    from mlx_embeddings import generate as mlx_emb_generate
-    from mlx_embeddings import load as mlx_emb_load
-
-    emb_model_id = os.getenv("EMBEDDING_MODEL_MLX", "mlx-community/bge-m3-mlx-8bit")
-    log.info("ingest.embedder.load.start", model=emb_model_id)
-    t0 = time.monotonic()
-    emb_model, emb_tokenizer = mlx_emb_load(emb_model_id)
-    log.info(
-        "ingest.embedder.load.done", model=emb_model_id, elapsed_s=round(time.monotonic() - t0, 2)
-    )
-
-    class BgeEmbedder:
-        def embed(self, texts: Sequence[str], batch_size: int = 32) -> list[list[float]]:
-            import numpy as _np
-
+    class OpenAIEmbedder:
+        def embed(self, texts: Sequence[str], batch_size: int = 256) -> list[list[float]]:
             text_list = list(texts)
-            all_batches = []
+            all_embeds: list[list[float]] = []
             n_batches = (len(text_list) + batch_size - 1) // batch_size
+            kwargs = (
+                {"dimensions": settings.embedding_dimensions}
+                if settings.embedding_dimensions
+                else {}
+            )
             for idx, i in enumerate(range(0, len(text_list), batch_size)):
                 batch = text_list[i : i + batch_size]
-                log.debug(
-                    "ingest.embed.batch",
-                    batch=idx + 1,
-                    of=n_batches,
-                    size=len(batch),
+                log.debug("ingest.embed.batch", batch=idx + 1, of=n_batches, size=len(batch))
+                resp = client.embeddings.create(
+                    model=settings.embedding_model, input=batch, **kwargs
                 )
-                out = mlx_emb_generate(emb_model, emb_tokenizer, texts=batch)
-                all_batches.append(_np.array(out.text_embeds))  # type: ignore[attr-defined]
-            return _np.concatenate(all_batches, axis=0).tolist()
+                all_embeds.extend(d.embedding for d in resp.data)
+            return all_embeds
 
-    enrichment_enabled = os.getenv("CONTEXTUAL_ENRICHMENT_ENABLED", "true").lower() == "true"
+    enrichment_enabled = settings.contextual_enrichment_enabled
     log.info(
         "ingest.config",
-        llm_backend=os.getenv("LLM_BACKEND", "mlx"),
+        model=settings.openai_model_helper,
+        embedding_model=settings.embedding_model,
         enrichment=enrichment_enabled,
         chromadb_path=str(chromadb_path),
     )
     enricher = ContextEnricher(
         llm=helper_llm,
-        cache_path=chromadb_path / "enrichment_cache.json",
+        cache_path=settings.enrichment_cache_path,
         enabled=enrichment_enabled,
     )
 
@@ -323,7 +304,7 @@ def main() -> None:
     manifestos_coll = chroma_client.get_or_create_collection("klartext_manifestos")
     tweets_coll = chroma_client.get_or_create_collection("klartext_tweets")
 
-    embedder = BgeEmbedder()
+    embedder = OpenAIEmbedder()
 
     t_total = time.monotonic()
     log.info("ingest.start", manifestos_dir=str(manifestos_dir), tweets_dir=str(tweets_dir))

@@ -3,8 +3,8 @@
 The runtime pipeline lives in a ``Services`` container that's injected
 once at app creation. Production callers use ``create_app()`` with no
 arguments, which builds real services from environment settings; tests
-pass a hand-built ``Services`` so they don't need mlx-lm, ChromaDB,
-mlx-embeddings, or a live inference server running.
+pass a hand-built ``Services`` so they don't need ChromaDB or a live
+OpenAI connection.
 """
 
 from __future__ import annotations
@@ -109,10 +109,12 @@ async def _stream_chat(req: ChatRequest, services: Services) -> AsyncIterator[di
         sparse_top_k=settings.retrieval_top_k_sparse,
         party_filter=req.party_filter,
     )
+    # Cap the candidate pool the reranker scores — each hit is one API call.
+    candidates = raw_hits[: settings.rerank_candidate_pool]
     reranked = await run_in_threadpool(
         services.reranker.rerank,
         query=req.query,
-        hits=raw_hits,
+        hits=candidates,
         top_k=settings.rerank_top_k,
     )
 
@@ -184,7 +186,7 @@ def _register_routes(app: FastAPI) -> None:
         status = "ok" if (llm_ok and chromadb_ok and bm25_ok) else "degraded"
         return HealthResponse(
             status=status,
-            ollama=llm_ok,
+            llm=llm_ok,
             chromadb=chromadb_ok,
             bm25=bm25_ok,
             chunks=chunks,
@@ -222,8 +224,7 @@ def create_app(services: Services | None = None) -> FastAPI:
     async def lifespan(fastapi_app: FastAPI):
         settings = get_settings()
         fastapi_app.state.services = build_production_services(settings)
-        model = settings.omlx_model if settings.llm_backend == "mlx" else settings.ollama_model_main
-        log.info("app.started", backend=settings.llm_backend, model=model)
+        log.info("app.started", model=settings.openai_model_main)
         yield
 
     app = FastAPI(title="Klartext", lifespan=lifespan)
@@ -232,52 +233,40 @@ def create_app(services: Services | None = None) -> FastAPI:
     return app
 
 
-def _build_llm(settings: Settings) -> tuple[OpenAILLM, OpenAILLM, Callable[[], bool]]:
-    """Build (main_llm, helper_llm, probe) for the configured backend."""
+def _build_openai_client(settings: Settings):
+    """Construct the OpenAI client. The api key is loaded from ``.env`` via
+    ``Settings`` and passed explicitly — pydantic-settings does not export it
+    to ``os.environ``, so the SDK would not pick it up otherwise."""
     from openai import OpenAI
 
-    if settings.llm_backend == "mlx":
-        client = OpenAI(base_url=settings.omlx_base_url, api_key="not-needed")
-        cfg = GenerationConfig(model=settings.omlx_model, num_ctx=settings.mlx_max_tokens)
-        llm = OpenAILLM(completions=client.chat.completions, config=cfg)
+    return OpenAI(api_key=settings.openai_api_key, base_url=settings.openai_base_url)
 
-        def _mlx_probe() -> bool:
-            try:
-                client.models.list()
-            except Exception:
-                return False
-            return True
 
-        # Same model instance handles both answer-generation and helper role.
-        return llm, llm, _mlx_probe
-
-    # Ollama via its OpenAI-compatible gateway
-    client = OpenAI(
-        base_url=settings.ollama_host.rstrip("/") + "/v1",
-        api_key="not-needed",
+def _build_llm(settings: Settings, client) -> tuple[OpenAILLM, OpenAILLM, Callable[[], bool]]:
+    """Build (main_llm, helper_llm, probe) against the OpenAI client."""
+    main_cfg = GenerationConfig(
+        model=settings.openai_model_main, num_ctx=settings.openai_max_tokens
     )
-    main_cfg = GenerationConfig(model=settings.ollama_model_main)
-    helper_cfg = GenerationConfig(model=settings.ollama_model_helper)
+    helper_cfg = GenerationConfig(
+        model=settings.openai_model_helper, num_ctx=settings.openai_max_tokens
+    )
     main_llm = OpenAILLM(completions=client.chat.completions, config=main_cfg)
     helper_llm = OpenAILLM(completions=client.chat.completions, config=helper_cfg)
 
-    def _ollama_probe() -> bool:
+    def _probe() -> bool:
         try:
             client.models.list()
         except Exception:
             return False
         return True
 
-    return main_llm, helper_llm, _ollama_probe
+    return main_llm, helper_llm, _probe
 
 
 def build_production_services(settings: Settings) -> Services:
-    """Wire up the real LLM + ChromaDB + BM25 + mlx-embeddings stack."""
+    """Wire up the real OpenAI LLM + embeddings + ChromaDB + BM25 stack."""
     import json as _json
     from pathlib import Path as _Path
-
-    from mlx_embeddings import generate as mlx_emb_generate
-    from mlx_embeddings import load as mlx_emb_load
 
     import chromadb
     from backend.bm25_index import Bm25Index
@@ -291,32 +280,25 @@ def build_production_services(settings: Settings) -> Services:
         )
     bm25 = Bm25Index.load(settings.bm25_path)
 
-    emb_model, emb_tokenizer = mlx_emb_load(settings.embedding_model_mlx)
+    client = _build_openai_client(settings)
 
     class _Embedder:
         def embed(self, texts):
-            import numpy as _np
+            kwargs = (
+                {"dimensions": settings.embedding_dimensions}
+                if settings.embedding_dimensions
+                else {}
+            )
+            resp = client.embeddings.create(
+                model=settings.embedding_model, input=list(texts), **kwargs
+            )
+            return [d.embedding for d in resp.data]
 
-            out = mlx_emb_generate(emb_model, emb_tokenizer, texts=list(texts))
-            return _np.array(out.text_embeds).tolist()
-
-    main_llm, helper_llm, llm_probe = _build_llm(settings)
-
-    from openai import OpenAI
-
-    if settings.llm_backend == "mlx":
-        _rerank_client = OpenAI(base_url=settings.omlx_base_url, api_key="not-needed")
-        _rerank_model = settings.omlx_model
-    else:
-        _rerank_client = OpenAI(
-            base_url=settings.ollama_host.rstrip("/") + "/v1",
-            api_key="not-needed",
-        )
-        _rerank_model = settings.ollama_model_main
+    main_llm, helper_llm, llm_probe = _build_llm(settings, client)
 
     reranker = LogProbReranker(
-        completions=_rerank_client.chat.completions,
-        model=_rerank_model,
+        completions=client.chat.completions,
+        model=settings.openai_model_rerank,
         threshold=settings.rerank_score_threshold,
     )
 

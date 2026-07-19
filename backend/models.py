@@ -52,7 +52,7 @@ class CitationsPayload(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
-    ollama: bool
+    llm: bool
     chromadb: bool
     bm25: bool
     chunks: int

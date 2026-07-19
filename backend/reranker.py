@@ -3,9 +3,8 @@
 Re-scores the top-N hits from hybrid retrieval by asking the LLM to
 judge each (query, chunk) pair with a single "Ja/Nein" token and
 reading the log-probability of the affirmative first token as the
-relevance score.  This replaces the cross-encoder (bge-reranker) with
-the model already running on the inference server, keeping the memory
-footprint flat.
+relevance score.  This reuses the answer-generation model instead of a
+separate cross-encoder, so no extra model needs to be hosted.
 """
 
 from __future__ import annotations
@@ -32,9 +31,9 @@ _RERANK_PROMPT = (
     "Antworte nur mit 'Ja' oder 'Nein'."
 )
 
-# mlx-lm and Ollama may return the token with a leading space-marker.
+# Match affirmative/negative first tokens across tokenizers. Some emit a
+# leading space-marker (▁); some split "Nein" into a "Ne" prefix token.
 _JA_TOKENS = frozenset({"ja", "yes", "▁ja", "▁yes"})
-# "Ne" is the prefix token Gemma uses before completing "Nein".
 _NEIN_TOKENS = frozenset({"nein", "no", "ne", "▁nein", "▁no", "▁ne"})
 
 
@@ -87,14 +86,13 @@ class LogProbReranker:
             temperature=0.0,
             logprobs=True,
             top_logprobs=5,
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
         choice = response.choices[0]
         if not choice.logprobs or not choice.logprobs.content:
             return 0.0
 
-        # Normalize over Ja/Nein probability mass so thinking-mode tokens
-        # (e.g. Gemma's <|channel|>) don't dilute the score.
+        # Normalize over the Ja/Nein probability mass so unrelated tokens in
+        # the top-logprobs don't dilute the score.
         p_ja = 0.0
         p_nein = 0.0
         for token_lp in choice.logprobs.content[0].top_logprobs:

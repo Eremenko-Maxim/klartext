@@ -1,12 +1,8 @@
-"""LLM wrapper for any OpenAI-compatible Chat Completions endpoint.
+"""LLM wrapper around the OpenAI Chat Completions endpoint.
 
-Both the MLX inference server (``mlx-lm --server``) and the Ollama
-OpenAI gateway expose the same Chat Completions interface, so a single
-``OpenAILLM`` handles both backends.  The caller wires the appropriate
-``base_url`` at construction time; the runtime difference is invisible
-here.
-
-``GenerationConfig`` is unchanged — existing call-sites need no update.
+The caller wires the ``base_url`` and ``api_key`` on the OpenAI client at
+construction time; this wrapper only knows about the Chat Completions
+interface.
 """
 
 from __future__ import annotations
@@ -46,7 +42,6 @@ class OpenAILLM:
             stream=True,
             max_tokens=self.config.num_ctx,
             temperature=self.config.temperature,
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
         for chunk in stream:
             delta = chunk.choices[0].delta
@@ -60,6 +55,5 @@ class OpenAILLM:
             stream=False,
             max_tokens=self.config.num_ctx,
             temperature=self.config.temperature,
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
         return response.choices[0].message.content or ""
