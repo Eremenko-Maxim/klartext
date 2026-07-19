@@ -13,14 +13,11 @@ dependencies = [
     "openai>=1.0",
     "pymupdf==1.27.2.3",
     "rank-bm25>=0.2.2",
-    "ollama>=0.4",
-    "mlx-lm>=0.30 ; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sse-starlette>=2.1",
     "python-dotenv>=1.0",
     "tqdm>=4.66",
     "structlog>=24.4",
     "ragas>=0.2",
-    "mlx-embeddings>=0.1.0 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
     "pymupdf4llm>=1.27.2.3",
 ]
 
